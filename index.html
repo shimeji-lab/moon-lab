@@ -185,7 +185,7 @@ details.more[open] summary:before{content:"▾ "}
 </style>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
 } }
 </script>
@@ -304,7 +304,7 @@ details.more[open] summary:before{content:"▾ "}
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const VERSION = 'v0.7.5';
+const VERSION = 'v0.7.6';
 document.getElementById('ver').textContent = '月の満ち欠けLAB α' + VERSION.slice(1);
 
 const $ = id => document.getElementById(id);
@@ -405,9 +405,24 @@ const moonOrbit = new THREE.Group(); earthSystem.add(moonOrbit);
 const moonMat = new THREE.MeshStandardMaterial({ map: moonTex, roughness: 1, metalness: 0 });
 const moon = new THREE.Mesh(new THREE.SphereGeometry(MOON_R, 40, 28), moonMat);
 moonOrbit.add(moon);
+// 絵が変わらないあいだは3Dを描き直さない（電池の節約）。操作のあと・画像が届いたとき・動いているあいだは描く
+let drawUntil = performance.now() + 2000;
+function wake() { drawUntil = performance.now() + 700; }
+for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'keydown', 'click', 'input', 'change', 'resize', 'visibilitychange']) window.addEventListener(ev, wake, { capture: true, passive: true });
+renderer.domElement.addEventListener('webglcontextrestored', wake);
+let drawnSig = [];
+function needDraw() {
+  const p = camera.position, q = camera.quaternion, i = $('inset').getBoundingClientRect(), c = renderer.domElement.getBoundingClientRect();
+  const sig = [p.x, p.y, p.z, q.x * 20, q.y * 20, q.z * 20, q.w * 20, camera.fov, camera.layers.mask, state.day, state.time, state.n, state.stage, state.realK, state.camAz, state.camAlt,
+    c.width, c.height, i.left - c.left, i.top - c.top, i.width, i.height];
+  const same = !state.anim && !state.playing && !state.tPlaying && drawnSig.view === state.view && sig.every((v, k) => v === drawnSig[k] || Math.abs(v - drawnSig[k]) < 1e-4);
+  if (same && performance.now() > drawUntil) return false;
+  drawnSig = sig; drawnSig.view = state.view;
+  return true;
+}
 // 本物の地図（NASA の画像）。地図の中央（経度0°）が earth の +X、月の地図の中央（表側）は地球を向く面
 const texLoader = new THREE.TextureLoader();
-const loadTex = (url, ok) => texLoader.load(url, t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); ok(t); }, undefined, () => { /* 読み込めなかったら今の模様のまま */ });
+const loadTex = (url, ok) => texLoader.load(url, t => { wake(); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); ok(t); }, undefined, () => { /* 読み込めなかったら今の模様のまま */ });
 loadTex('textures/earth_day.jpg', t => { earth.material.map = t; earth.material.needsUpdate = true; });
 loadTex('textures/moon.jpg', t => { moonMat.map = t; moonMat.needsUpdate = true; });
 // 夜の街明かり：夜側だけうっすら光らせる（太陽の向きは、描くカメラごとに onBeforeRender で渡す）
@@ -1600,7 +1615,7 @@ function placeLabel(el, world, dy, clampEdge) {
 
 function resize() {
   const w = stageEl.clientWidth, h = stageEl.clientHeight;
-  renderer.setSize(w, h, false);
+  renderer.setSize(w, h, false); wake();
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 let firstFit = true;
@@ -1703,7 +1718,7 @@ function frame(now) {
   }
   const st2 = state.stage >= 2;   // ②③：日本の地上から空を見る段階
   if (st2) { updateSky(); updateSkyColors(); }
-  if (state.anim) stepAnimation(now);
+  if (state.anim) { wake(); stepAnimation(now); }   // 終わった瞬間に補助線などが切り替わるので、終わったあとも少し描き続ける
   else if (state.view === 'earth' && st2) {
     // ② 日本の地面に立って空を見る。「月を追う」「東・南・西」では、その向きへなめらかに向き直る
     const pos = groundPos(), fov = groundFov(camera.aspect), t = lookTarget(fov);
@@ -1721,6 +1736,8 @@ function frame(now) {
     if (state.view === 'orbit') { const dv = sun.position.clone().sub(controls.target); camera.position.add(dv); controls.target.copy(sun.position); }
     controls.update(); currentTarget.copy(controls.target);
   }
+
+  if (!needDraw()) { requestAnimationFrame(frame); return; }
 
   // ②：地面に近づくほど地上の景色をはっきりさせる（ギューンで降りながら空と地面が現れる）
   const groundK = groundKOf(camera.position);
